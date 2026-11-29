@@ -88,6 +88,58 @@
     return null;
   }
 
+  /* ===== 축 눈금 (Project3 규칙: 주눈금 8개 이하가 되는 가장 작은 간격, 보조눈금은 4–5등분) ===== */
+  const STEPS = {
+    kg: [[0.1, 0.02], [0.2, 0.05], [0.5, 0.1], [1, 0.2], [2, 0.5], [5, 1], [10, 2], [20, 5]],
+    pct: [[1, 0.2], [2.5, 0.5], [5, 1], [10, 2], [20, 5], [50, 10], [100, 20], [200, 50]],
+  };
+  const EPS = 1e-9, r6 = v => Math.round(v * 1e6) / 1e6;
+  function niceTicks(lo, hi, kind) {
+    const steps = STEPS[kind];
+    let [step, minor] = steps[steps.length - 1];
+    for (const [s, m] of steps) if (Math.ceil((hi - lo) / s - EPS) <= 8) { step = s; minor = m; break; }
+    const grid = st => { const out = []; for (let i = Math.ceil(lo / st - EPS); i * st <= hi + EPS; i++) out.push(r6(i * st)); return out; };
+    const majors = grid(step);
+    return { step, minor, majors, minors: grid(minor).filter(v => !majors.some(m => Math.abs(m - v) < EPS)) };
+  }
+  function fitRange(values, padRatio = 0.05) {
+    const v = values.filter(Number.isFinite);
+    if (!v.length) return [0, 1];
+    const lo = Math.min(...v), hi = Math.max(...v);
+    if (hi - lo < EPS) return [lo - 0.5, hi + 0.5];
+    const p = (hi - lo) * padRatio;
+    return [r6(lo - p), r6(hi + p)];
+  }
+  // 날짜축: 보이는 기간에 따라 연 → 분기 → 4주 → 1주 → 1일
+  function dateTicks(t0, t1) {
+    const span = t1 - t0, a = Math.ceil(t0), b = Math.floor(t1);
+    const ymd = n => isoOf(n).split('-').map(Number), mm = n => isoOf(n).slice(5).replace('-', '.');
+    const monthStarts = () => { const out = []; let [y, m] = ymd(a); for (;;) { const n = Date.UTC(y, m - 1, 1) / DAY; if (n > b) break; if (n >= a) out.push(n); m++; if (m > 12) { m = 1; y++; } } return out; };
+    const days = () => { const out = []; for (let n = a; n <= b; n++) out.push(n); return out; };
+    let unit, majors, minors;
+    if (span > 730) {
+      unit = 'year'; const ms = monthStarts();
+      majors = ms.filter(n => ymd(n)[1] === 1).map(n => ({ t: n, label: String(ymd(n)[0]) }));
+      minors = ms.filter(n => [4, 7, 10].includes(ymd(n)[1]));
+    } else if (span > 182) {
+      unit = 'quarter'; const ms = monthStarts();
+      majors = ms.filter(n => ymd(n)[1] % 3 === 1).map(n => ({ t: n, label: isoOf(n).slice(2, 7).replace('-', '.') }));
+      minors = ms.filter(n => ymd(n)[1] % 3 !== 1);
+    } else if (span > 84) {
+      unit = '4week'; const sun = days().filter(n => dow(n) === 0);
+      majors = sun.filter(n => Math.floor((n + 4) / 7) % 4 === 0).map(n => ({ t: n, label: mm(n) }));
+      minors = sun.filter(n => Math.floor((n + 4) / 7) % 4 !== 0);
+    } else if (span > 14) {
+      unit = 'week'; const ds = days();
+      majors = ds.filter(n => dow(n) === 0).map(n => ({ t: n, label: mm(n) }));
+      minors = ds.filter(n => dow(n) !== 0);
+    } else {
+      unit = 'day'; majors = days().map(n => ({ t: n, label: mm(n) })); minors = [];
+    }
+    return { unit, majors, minors };
+  }
+  const weekTicks = span => (span > 40 ? { step: 10, minor: 2 } : span > 12 ? { step: 4, minor: 1 } : { step: 1, minor: null });
+
   /* ===== 상관 · BMI · 나이 ===== */
   function pairs(records, sinceIso) {
     const since = sinceIso ? dn(sinceIso) : -Infinity;
@@ -285,7 +337,7 @@
     return r;
   }
 
-  const WTCore = { dn, isoOf, dow, parseNum, series, rolling, weekly, monthly, sma, changeOver, candles,
+  const WTCore = { dn, isoOf, dow, parseNum, series, rolling, weekly, monthly, sma, changeOver, candles, niceTicks, fitRange, dateTicks, weekTicks,
     pairs, linreg, bmi, bmiClass, ageOn, CLINICAL, interp, baseline, glp1Series,
     splitMemo, parseDatabody, mergeRecords, gunzipToText, newId, toCsv, parseCsv, readBackup, whtr, whtrClass, applyEntry };
   if (typeof module !== 'undefined' && module.exports) module.exports = WTCore;

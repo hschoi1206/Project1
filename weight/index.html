@@ -246,7 +246,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const WK = '일월화수목금토';
 const f1 = v => (v == null ? '-' : v.toFixed(1));
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 const isNativeApp = () => !!window.Capacitor?.isNativePlatform?.();
 const todayIso = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
 
@@ -463,12 +463,14 @@ $('resetBtn').addEventListener('click', () => {
 /* ===== 그래프 공통 ===== */
 const COL = { up: '#ff6b6b', dn: '#5b9bff', eq: '#8c9ca4', raw: '#cdd8dd', weight: '#8fd4bf', waist: '#f0c74a', violet: '#b49cff', blue: '#7aa7ff', placebo: '#8c9ca4', grid: '#2f424e', label: '#8fa3ac' };
 const PAD = { l: 8, r: 46, t: 12, b: 26 };
-const ymd2 = d => { const s = C.isoOf(d); return `${s.slice(2, 4)}.${s.slice(5, 7)}.${s.slice(8)}`; };
-function niceTicks(lo, hi, n = 5) {
-  const raw = (hi - lo) / n, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].map(m => m * p).find(s => s >= raw);
-  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6));
-  return { ticks: out, step };
-}
+// 주눈금(실선·숫자)과 보조눈금(점선) 그리기 도우미
+const tickDec = step => (step < 1 || step % 1 ? 1 : 0);
+const gridY = (t, x0, x1, Y) => t.minors.map(v => `<line class="gminor" x1="${x0}" x2="${x1}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="${COL.grid}" stroke-dasharray="2 4" opacity=".7"/>`).join('')
+  + t.majors.map(v => `<line class="gmajor" x1="${x0}" x2="${x1}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="${COL.grid}"/>`).join('');
+const gridX = (majors, minors, y0, y1, X) => minors.map(t => `<line class="xminor" x1="${X(t).toFixed(1)}" x2="${X(t).toFixed(1)}" y1="${y0}" y2="${y1}" stroke="${COL.grid}" stroke-dasharray="2 4" opacity=".5"/>`).join('')
+  + majors.map(m => `<line class="xmajor" x1="${X(m.t).toFixed(1)}" x2="${X(m.t).toFixed(1)}" y1="${y0}" y2="${y1}" stroke="${COL.grid}" opacity=".8"/>`).join('');
+// 라벨이 많으면 6개 이하로 솎아 냄 (격자선은 모두 그림)
+const thin = (majors, max = 6) => { const k = Math.ceil(majors.length / max); return majors.filter((_, i) => i % k === 0); };
 const pathOf = (pts, X, Y) => pts.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join('');
 // 가로축 드래그·두 손가락 확대·두 번 탭 초기화 (cycle 앱 TimeZoom 이식, 최소 폭 옵션 추가)
 class TimeZoom {
@@ -560,16 +562,15 @@ function plotTime(svg, W, H, view, series, opt) {
   const inView = t => t >= t0 - (t1 - t0) * .02 && t <= t1 + (t1 - t0) * .02;
   const cdl = (opt.candles || []).filter(k => inView(k.d));
   const vis = series.flatMap(s => s.pts.filter(p => inView(p[0])).map(p => p[1])).concat(cdl.flatMap(k => [k.h, k.l]));
-  let lo = Math.min(...vis, ...(opt.yInclude || [])), hi = Math.max(...vis, ...(opt.yInclude || []));
-  if (!isFinite(lo)) { lo = 0; hi = 1; }
-  if (hi - lo < 1) { const c = (hi + lo) / 2; lo = c - .5; hi = c + .5; }
-  const padY = (hi - lo) * .08; lo -= padY; hi += padY;
+  // Y축: 보이는 값에 5% 여백, 주눈금 8개 이하가 되는 가장 작은 간격 (Project3 규칙)
+  const [lo, hi] = C.fitRange(vis.concat(opt.yInclude || []));
   const X = t => x0 + (t - t0) / (t1 - t0) * (x1 - x0), Y = v => y1 - (v - lo) / (hi - lo) * (y1 - y0);
-  const { ticks } = niceTicks(lo, hi, 5);
+  const yt = C.niceTicks(lo, hi, opt.yKind || 'kg'), dec = tickDec(yt.step);
   let g = `<defs><clipPath id="clip-${svg.id}"><rect x="${x0}" y="${y0 - 4}" width="${x1 - x0}" height="${y1 - y0 + 8}"/></clipPath></defs>`;
-  g += ticks.map(v => `<line x1="${x0}" x2="${x1}" y1="${Y(v)}" y2="${Y(v)}" stroke="${COL.grid}"/><text x="${W - 4}" y="${Y(v) + 4}" text-anchor="end" fill="${COL.label}" font-size="11">${opt.yFmt(v)}</text>`).join('');
-  const xt = opt.xTicks(t0, t1);
-  g += xt.map(([t, lab]) => `<text class="xl" x="${X(t)}" y="${H - 8}" text-anchor="middle" fill="${COL.label}" font-size="11">${lab}</text>`).join('');
+  const xa = opt.xAxis(t0, t1);
+  g += gridX(xa.majors.filter(m => m.t >= t0 && m.t <= t1), xa.minors.filter(t => t >= t0 && t <= t1), y0, y1, X) + gridY(yt, x0, x1, Y);
+  g += yt.majors.map(v => `<text x="${W - 4}" y="${Y(v) + 4}" text-anchor="end" fill="${COL.label}" font-size="11">${v.toFixed(dec)}${opt.ySuffix || ''}</text>`).join('');
+  g += thin(xa.majors.filter(m => m.t >= t0 && m.t <= t1)).map(m => { const x = X(m.t), anc = x < x0 + 20 ? 'start' : x > x1 - 20 ? 'end' : 'middle'; return `<text class="xl" x="${x.toFixed(1)}" y="${H - 8}" text-anchor="${anc}" fill="${COL.label}" font-size="11">${m.label}</text>`; }).join('');
   g += `<g clip-path="url(#clip-${svg.id})">`;
   if (cdl.length) {
     // 캔들: 양봉(증가) 붉은 계열, 음봉(감소) 푸른 계열, 변동 없음 회색
@@ -591,9 +592,9 @@ function plotTime(svg, W, H, view, series, opt) {
   g += '</g>';
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('height', H);
   svg.innerHTML = g;
-  return { X, Y, lo, hi };
+  return { X, Y, lo, hi, ticks: yt };
 }
-const dateTicks = (t0, t1) => { const n = 4, out = []; for (let i = 0; i < n; i++) { const t = t0 + (t1 - t0) * (i + .5) / n; out.push([t, ymd2(Math.round(t))]); } return out; };
+const dateAxis = (t0, t1) => C.dateTicks(t0, t1);
 
 /* ===== 차트 탭 ===== */
 const STYLE_KEY = 'weightTracker.chartStyle';
@@ -601,7 +602,7 @@ const chartSt = { mode: 'day', field: 'weight', range: 'all', style: localStorag
 let zoom = null;
 document.querySelectorAll('#chartModes button').forEach(b => b.addEventListener('click', () => { chartSt.mode = b.dataset.mode; renderChart(); }));
 const MODES = {
-  day: { minSpan: 10, def: 90, build: s => [{ pts: s, color: COL.raw, width: 1, opacity: .75, label: '일별' }, { pts: C.rolling(s, 7), color: 'F', width: 2.2, label: '7일 평균' }] },
+  day: { minSpan: 10, def: 90, build: s => [{ pts: s, color: COL.raw, width: 1, opacity: .75, label: '일별' }, { pts: C.rolling(s, 7), color: 'F', width: 2.2, label: '7일 평균' }, { pts: C.rolling(s, 35), color: COL.violet, width: 2, label: '5주 평균' }] },
   week: { minSpan: 56, def: 365, build: s => { const w = C.weekly(s); return [{ pts: w, color: COL.raw, width: 1, dots: 1.6, opacity: .8, label: '주 평균' }, { pts: C.sma(w, 5), color: 'F', width: 2.2, label: '5주 평균' }, { pts: C.sma(w, 20), color: COL.violet, width: 2, label: '20주 평균' }]; } },
   month: { minSpan: 180, def: Infinity, build: s => { const m = C.monthly(s); return [{ pts: m, color: COL.raw, width: 1, dots: 2, opacity: .8, label: '월 평균' }, { pts: C.sma(m, 5), color: 'F', width: 2.2, label: '5개월 평균' }, { pts: C.sma(m, 20), color: COL.violet, width: 2, label: '20개월 평균' }]; } },
 };
@@ -634,7 +635,7 @@ function renderChart() {
     minSpan: M.minSpan, tip: $('chartTip'),
     bounds: () => [b0, b1],
     defaultView: () => [Math.max(b0, b1 - M.def), b1],
-    render: (view, W) => { ctx = plotTime(svg, W, H, view, series, { candles: cdls, yFmt: v => v.toFixed(Number.isInteger(v) ? 0 : 1), xTicks: dateTicks }); window.__chartView = view; window.__chartY = [ctx.lo.toFixed(2), ctx.hi.toFixed(2)]; },
+    render: (view, W) => { ctx = plotTime(svg, W, H, view, series, { candles: cdls, yKind: 'kg', xAxis: dateAxis }); window.__chartView = view; window.__chartY = [ctx.lo.toFixed(2), ctx.hi.toFixed(2)]; window.__chartTicks = ctx.ticks; },
     hit: (x, y) => {
       if (!ctx) return null;
       let best = null;
@@ -668,12 +669,13 @@ function renderCorr(body) {
     if (!svg.isConnected) return;
     const W = svg.clientWidth || 360, H = Math.round(Math.min(W * .9, 380)), x0 = PAD.l + 34, x1 = W - 12, y0 = PAD.t, y1 = H - PAD.b - 10;
     const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-    const xr = niceTicks(Math.min(...xs) - .5, Math.max(...xs) + .5, 5), yr = niceTicks(Math.min(...ys) - .5, Math.max(...ys) + .5, 5);
-    const xlo = Math.min(...xs) - .5, xhi = Math.max(...xs) + .5, ylo = Math.min(...ys) - .5, yhi = Math.max(...ys) + .5;
+    const [xlo, xhi] = C.fitRange(xs), [ylo, yhi] = C.fitRange(ys);
+    const xr = C.niceTicks(xlo, xhi, 'kg'), yr = C.niceTicks(ylo, yhi, 'kg');
     const X = v => x0 + (v - xlo) / (xhi - xlo) * (x1 - x0), Y = v => y1 - (v - ylo) / (yhi - ylo) * (y1 - y0);
     const d0 = pts[0].d, d1 = pts[pts.length - 1].d || d0 + 1;
-    let g = xr.ticks.map(v => `<line x1="${X(v)}" x2="${X(v)}" y1="${y0}" y2="${y1}" stroke="${COL.grid}"/><text x="${X(v)}" y="${y1 + 16}" text-anchor="middle" fill="${COL.label}" font-size="11">${v}</text>`).join('');
-    g += yr.ticks.map(v => `<line x1="${x0}" x2="${x1}" y1="${Y(v)}" y2="${Y(v)}" stroke="${COL.grid}"/><text x="${x0 - 6}" y="${Y(v) + 4}" text-anchor="end" fill="${COL.label}" font-size="11">${v}</text>`).join('');
+    let g = gridX(xr.majors.map(t => ({ t })), xr.minors, y0, y1, X) + gridY(yr, x0, x1, Y);
+    g += xr.majors.map(v => `<text x="${X(v)}" y="${y1 + 16}" text-anchor="middle" fill="${COL.label}" font-size="11">${v.toFixed(tickDec(xr.step))}</text>`).join('');
+    g += yr.majors.map(v => `<text x="${x0 - 6}" y="${Y(v) + 4}" text-anchor="end" fill="${COL.label}" font-size="11">${v.toFixed(tickDec(yr.step))}</text>`).join('');
     g += `<text x="${x1}" y="${H - 4}" text-anchor="end" fill="${COL.label}" font-size="11">체중 kg</text>`;
     g += pts.map(p => { const a = (p.d - d0) / Math.max(1, d1 - d0); return `<circle cx="${X(p.x).toFixed(1)}" cy="${Y(p.y).toFixed(1)}" r="3.2" fill="${COL.waist}" fill-opacity="${(.15 + .85 * a).toFixed(2)}"/>`; }).join('');
     if (reg) g += `<line x1="${X(xlo)}" y1="${Y(reg.intercept + reg.slope * xlo)}" x2="${X(xhi)}" y2="${Y(reg.intercept + reg.slope * xhi)}" stroke="${COL.weight}" stroke-width="2" stroke-dasharray="6 5"/>`;
@@ -723,10 +725,14 @@ function renderGlp() {
   const draw = () => {
     if (!svg.isConnected) return;
     const W = svg.clientWidth || 360, H = Math.round(Math.min(window.innerHeight * .5, 380));
-    const step = view[1] <= 12 ? 1 : 10;
     const ctx = plotTime(svg, W, H, view, series, {
-      yInclude: [0], endLabels: true, yFmt: v => `${v}%`,
-      xTicks: (t0, t1) => { const out = []; for (let w = 0; w <= t1; w += step) out.push([w, w === 0 ? '0' : `${w}`]); out.push([t1, `${t1}주`]); return out.filter((x, i, a) => i === a.length - 1 || t1 - x[0] > (t1 - t0) * .08); },
+      yInclude: [0], endLabels: true, yKind: 'pct', ySuffix: '%',
+      xAxis: (t0, t1) => {
+        const { step, minor } = C.weekTicks(t1 - t0), majors = [], minors = [];
+        for (let w = 0; w <= t1 + 1e-9; w += step) majors.push({ t: w, label: `${w}주` });
+        if (minor) for (let w = 0; w <= t1 + 1e-9; w += minor) if (w % step) minors.push(w);
+        return { majors, minors };
+      },
     });
     svg.onclick = e => {
       const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
